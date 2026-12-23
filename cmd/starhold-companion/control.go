@@ -255,20 +255,24 @@ func serveStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, embeddedStop(request{}))
 }
 
-// serveUnpair clears the stored device token so the companion reports itself
-// unpaired immediately (the web UI's Unpair button calls this after revoking
-// the device server-side).
-func serveUnpair(w http.ResponseWriter, r *http.Request) {
+// unpairLocal clears the stored device token so the companion reports
+// itself unpaired immediately. Shared by the loopback /unpair route and
+// the native-messaging "unpair" request (the web UI calls it after
+// revoking the device server-side, over whichever transport is live).
+func unpairLocal() response {
 	c := loadConfig()
 	c.Token = ""
 	c.Device = ""
 	if err := saveConfig(c); err != nil {
-		writeJSON(w, response{OK: false, Error: "could not clear pairing"})
-		return
+		return response{OK: false, Error: "could not clear pairing"}
 	}
 	playbackLifecycle.Lock()
 	stopAllEmbedded()
 	player.stop()
 	playbackLifecycle.Unlock()
-	writeJSON(w, response{OK: true, Paired: false})
+	return response{OK: true, Paired: false}
+}
+
+func serveUnpair(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, unpairLocal())
 }
