@@ -663,9 +663,7 @@ func (s *embeddedSession) reportProgress(state string) {
 	s.mu.Lock()
 	pos := s.position
 	s.mu.Unlock()
-	body, _ := json.Marshal(map[string]any{
-		"item_id": s.itemID, "position_seconds": pos, "state": state,
-	})
+	body := playbackBody(s.itemID, pos, state)
 	req, err := http.NewRequest("POST", s.server+"/api/v1/companion/playback", bytes.NewReader(body))
 	if err != nil {
 		return
@@ -712,7 +710,8 @@ func playEmbedded(req request) response {
 	if itemID == "" && channelID == "" {
 		return response{ID: req.ID, OK: false, Error: "item_id or channel_id required"}
 	}
-	play := map[string]any{"position_seconds": req.Start, "state": "playing"}
+	ets, eseq := progressStamp()
+	play := map[string]any{"position_seconds": req.Start, "state": "playing", "client_ts": ets, "client_seq": eseq}
 	if channelID != "" {
 		play["channel_id"] = channelID
 	} else {

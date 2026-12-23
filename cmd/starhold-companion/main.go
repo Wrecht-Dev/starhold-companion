@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,7 +91,44 @@ type mpv struct {
 	itemID  string
 	server  string
 	token   string
+	lastPos float64
 	stopped chan struct{}
+}
+
+// progressSeq stamps every playback/progress POST with the server's P2-17
+// ordering contract (internal/playstate): a client timestamp in epoch
+// milliseconds plus a per-process monotonic sequence. Stamped reports can
+// no longer rewind a resume point another device set after them, and a
+// rejected report echoes the stored position back.
+var progressSeq atomic.Int64
+
+func progressStamp() (ts, seq int64) {
+	return time.Now().UnixMilli(), progressSeq.Add(1)
+}
+
+// playbackBody builds a /api/v1/companion/playback POST body with the
+// ordering stamp attached.
+func playbackBody(itemID string, pos float64, state string) []byte {
+	ts, seq := progressStamp()
+	body, _ := json.Marshal(map[string]any{
+		"item_id": itemID, "position_seconds": pos, "state": state,
+		"client_ts": ts, "client_seq": seq,
+	})
+	return body
+}
+
+// postPlaybackProgress fires one stamped playback POST (used for progress
+// reports whose response carries no stream URL we need).
+func postPlaybackProgress(server, token, itemID string, pos float64, state string) {
+	req, err := http.NewRequest("POST", server+"/api/v1/companion/playback", bytes.NewReader(playbackBody(itemID, pos, state)))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	if resp, err := companionClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }
 
 var player = &mpv{}
@@ -245,6 +283,11 @@ func handle(req request) response {
 		return control(req)
 	case "status":
 		return status(req)
+	case "unpair":
+		// The web UI clears the local token after revoking server-side.
+		// The loopback control server has always had this route; the
+		// extension transport must answer it too.
+		return unpairLocal()
 	default:
 		return response{ID: req.ID, OK: false, Error: "unknown command"}
 	}
@@ -302,7 +345,8 @@ func play(req request) response {
 	}
 	// The companion asks the server for a device-authorized stream. It never
 	// opens arbitrary URLs or local paths.
-	play := map[string]any{"position_seconds": start, "state": "playing"}
+	ts, seq := progressStamp()
+	play := map[string]any{"position_seconds": start, "state": "playing", "client_ts": ts, "client_seq": seq}
 	if req.ChannelID != "" {
 		play["channel_id"] = req.ChannelID
 	} else {
@@ -439,6 +483,7 @@ func (m *mpv) start(c config, itemID, stream, title string, start float64) error
 	_ = ipc(sock, []any{"set_property", "idle", "no"})
 	_ = ipc(sock, []any{"set_property", "pause", false})
 	m.cmd, m.socket, m.itemID, m.server, m.token, m.title = cmd, sock, itemID, c.Server, c.Token, title
+	m.lastPos = start
 	go m.wait()
 	go m.progress()
 	return nil
@@ -446,15 +491,27 @@ func (m *mpv) start(c config, itemID, stream, title string, start float64) error
 
 func (m *mpv) wait() {
 	m.mu.Lock()
-	cmd := m.cmd
+	cmd, item, server, token := m.cmd, m.itemID, m.server, m.token
 	m.mu.Unlock()
-	if cmd != nil {
-		_ = cmd.Wait()
-		m.mu.Lock()
-		if m.cmd == cmd {
-			m.cmd = nil
-		}
-		m.mu.Unlock()
+	if cmd == nil {
+		return
+	}
+	_ = cmd.Wait()
+	m.mu.Lock()
+	current := m.cmd == cmd
+	if current {
+		m.cmd = nil
+	}
+	pos := m.lastPos
+	m.mu.Unlock()
+	// The server marks an item watched only on a "stopped" report near the
+	// end, and the final position is the exact resume point. Windowed
+	// playback used to just vanish when mpv exited — no stop report, so
+	// companion viewers were never marked watched. Post it here, where
+	// every exit path (EOF, quit command, kill) converges. Skipped when a
+	// newer playback has already replaced this one.
+	if current && item != "" && server != "" && token != "" {
+		postPlaybackProgress(server, token, item, pos, "stopped")
 	}
 }
 
@@ -481,13 +538,10 @@ func (m *mpv) progress() {
 			return
 		}
 		pos, _ := ipcGet(sock, "time-pos")
-		body, _ := json.Marshal(map[string]any{"item_id": item, "position_seconds": pos, "state": "playing"})
-		req, _ := http.NewRequest("POST", server+"/api/v1/companion/playback", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		if resp, err := companionClient.Do(req); err == nil {
-			resp.Body.Close()
-		}
+		m.mu.Lock()
+		m.lastPos = pos
+		m.mu.Unlock()
+		postPlaybackProgress(server, token, item, pos, "playing")
 	}
 }
 
@@ -593,6 +647,9 @@ Runs as a native-messaging host for the Starhold browser extension.
 Terminal commands:
 
   pair CODE --server URL   pair this machine with a Starhold server
+                           (pair URL CODE, as the installers print it, works too)
+  serve                    run as the background helper: loopback control
+                           server only, no native-messaging stdio loop
   update                   self-update from GitHub releases
   --version                print the version
 `, version)
