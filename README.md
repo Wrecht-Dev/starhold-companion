@@ -1,4 +1,9 @@
+<div align="center">
+  <img src="docs/img/logo.png" width="80" alt="Starhold logo" />
+
 # Starhold Companion
+
+</div>
 
 A native-messaging host that lets the Starhold web app play media in an
 installed [mpv](https://mpv.io) on your desktop, instead of in the browser.
