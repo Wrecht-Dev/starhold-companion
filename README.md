@@ -1,9 +1,4 @@
-<div align="center">
-  <img src="docs/img/logo.png" width="80" alt="Starhold logo" />
-
 # Starhold Companion
-
-</div>
 
 A native-messaging host that lets the Starhold web app play media in an
 installed [mpv](https://mpv.io) on your desktop, instead of in the browser.
@@ -137,3 +132,7 @@ go run ./cmd/crx3 -dir extension -key ~/.starhold/ext-signing-key.pem \
 - It plays only media from the paired server URL; arbitrary URLs and files
   are refused.
 - Pairing tokens are device-scoped and revocable from the web app.
+
+## Licence
+
+No licence has been chosen for this repository yet.
