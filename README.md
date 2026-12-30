@@ -132,3 +132,7 @@ go run ./cmd/crx3 -dir extension -key ~/.starhold/ext-signing-key.pem \
 - It plays only media from the paired server URL; arbitrary URLs and files
   are refused.
 - Pairing tokens are device-scoped and revocable from the web app.
+
+## Licence
+
+No licence has been chosen for this repository yet.
